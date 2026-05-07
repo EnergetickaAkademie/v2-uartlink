@@ -1,65 +1,74 @@
 #include "UartLink.h"
 
-UartLink::UartLink(Stream &stream)
-	: stream_(stream), buffer_{0}, length_(0), lineReady_(false) {}
+UartLinkMaster::UartLinkMaster(Stream& serialPort, uint32_t timeout) 
+	: port(&serialPort), timeoutMs(timeout) {}
 
-void UartLink::poll() {
-	while (stream_.available() > 0) {
-		char c = static_cast<char>(stream_.read());
-		if (c == '\n' || c == '\r') {
-			if (length_ > 0) {
-				buffer_[length_] = '\0';
-				lineReady_ = true;
-				length_ = 0;
+bool UartLinkMaster::request(const char* payload, char* responseBuffer, size_t maxLen) {
+	while(port->available() > 0) {
+		port->read();
+		delay(2); 
+	}
+
+	port->print(payload);
+	port->print('\n');
+
+	uint32_t start = millis();
+	size_t idx = 0;
+
+	while (millis() - start < timeoutMs) {
+		if (port->available()) {
+			char c = port->read();
+
+			if (c == '\n') {
+				responseBuffer[idx] = '\0';
+				return true;
 			}
-			continue;
+			if (c != '\r' && idx < maxLen - 1) {
+				responseBuffer[idx++] = c;
+			}
 		}
+	}
+	
+	responseBuffer[idx] = '\0';
+	return false;
+}
 
-		if (lineReady_) {
-			continue;
-		}
+bool UartLinkMaster::ping() {
+	char res[16];
+	if (request("PING", res, sizeof(res))) {
+		return strcmp(res, "PONG") == 0;
+	}
+	return false;
+}
 
-		if (length_ + 1 < sizeof(buffer_)) {
-			buffer_[length_++] = c;
-		} else {
-			length_ = 0;
+UartLinkSlave::UartLinkSlave(Stream& serialPort) 
+	: port(&serialPort) {}
+
+void UartLinkSlave::setCommandHandler(void (*cb)(const char*, Stream*)) {
+	commandHandler = cb;
+}
+
+void UartLinkSlave::poll() {
+	while (port->available()) {
+		char c = port->read();
+		
+		if (c == '\n') {
+			buffer[bufIdx] = '\0';
+			if (bufIdx > 0) { 
+				processCommand(buffer);
+			}
+			bufIdx = 0;
+		} 
+		else if (c >= 32 && c <= 126 && bufIdx < sizeof(buffer) - 1) {
+			buffer[bufIdx++] = c;
 		}
 	}
 }
 
-bool UartLink::readLine(char *out, size_t outSize) {
-	if (!lineReady_ || outSize == 0) {
-		return false;
+void UartLinkSlave::processCommand(const char* cmd) {
+	if (strcmp(cmd, "PING") == 0) {
+		port->print("PONG\n");
+	} else if (commandHandler) {
+		commandHandler(cmd, port);
 	}
-
-	size_t toCopy = strnlen(buffer_, sizeof(buffer_));
-	if (toCopy >= outSize) {
-		toCopy = outSize - 1;
-	}
-
-	memcpy(out, buffer_, toCopy);
-	out[toCopy] = '\0';
-	lineReady_ = false;
-	return true;
-}
-
-void UartLink::sendLine(const char *line) {
-	stream_.println(line);
-}
-
-void UartLink::sendCounts(const uint8_t *counts, size_t countLen) {
-	stream_.print("COUNT NPP=");
-	stream_.print(countLen > 0 ? counts[0] : 0);
-	stream_.print(" GAS=");
-	stream_.print(countLen > 1 ? counts[1] : 0);
-	stream_.print(" BATTERY=");
-	stream_.print(countLen > 2 ? counts[2] : 0);
-	stream_.print(" COAL=");
-	stream_.print(countLen > 3 ? counts[3] : 0);
-	stream_.print(" WIND=");
-	stream_.print(countLen > 4 ? counts[4] : 0);
-	stream_.print(" HYDRO=");
-	stream_.print(countLen > 5 ? counts[5] : 0);
-	stream_.print(" HYDRO_PUMPED=");
-	stream_.println(countLen > 6 ? counts[6] : 0);
 }
